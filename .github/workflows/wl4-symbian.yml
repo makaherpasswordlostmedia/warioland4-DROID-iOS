@@ -1140,6 +1140,22 @@ jobs:
                   hb.Format(_L8("heartbeat: tick %d, frames shown %d, running %d"), iTicks, wl4_frame_counter(), wl4_running());
                   Wl4Log(hb);
                   }
+              if (iThreadOpen && iThread.ExitType() == EExitPending && iTicks > 5)
+                  {
+                  // stall watchdog: breadcrumb unchanged for ~3 s before the first frame = hang / emulator stuck inside that memory op
+                  static TUint sLastSeq = 0xFFFFFFFFu; static TInt sStall = 0; static TBool sLogged = EFalse;
+                  char sb[140]; unsigned sq; wl4_stage_info(sb, sizeof sb, &sq);
+                  if (sq != sLastSeq) { sLastSeq = sq; sStall = 0; sLogged = EFalse; }
+                  else if (++sStall >= 190 && !sLogged && wl4_frame_counter() == 0)
+                      {
+                      TBuf8<176> st; sLogged = ETrue;
+                      st.Copy(_L8("GAME THREAD STALLED, no progress: "));
+                      { TPtrC8 sp((const TUint8*)sb); st.Append(sp.Left(st.MaxLength() - st.Length())); }
+                      Wl4Log(st);
+                      Wl4LogMem(_L8("at stall"));
+                      WriteLog();
+                      }
+                  }
               if (iThreadOpen && iThread.ExitType() != EExitPending)
                   {
                   // the game thread died (panic/kill) without clearing its running flag
@@ -1153,6 +1169,15 @@ jobs:
                   c8.Copy(cat);
                   lg.Append(c8);
                   Wl4Log(lg);
+                  {
+                  char sb[140]; unsigned sq; TBuf8<176> st;
+                  wl4_stage_info(sb, sizeof sb, &sq);
+                  st.Copy(_L8("LAST BREADCRUMB BEFORE DEATH: "));
+                  { TPtrC8 sp((const TUint8*)sb); st.Append(sp.Left(st.MaxLength() - st.Length())); }
+                  Wl4Log(st);
+                  Wl4Log(_L8("  copy:src-read a=addr -> ROM source (iRom heap) unreadable; copy:dst-write / copy:memcpy a=addr -> wasm chunk page not mapped; probe -> see last 'probe' line"));
+                  Wl4LogMem(_L8("at game thread death"));
+                  }
                   WriteLog();
                   TBuf<64> m;
                   m.Format(_L("Game thread died: %S %d"), &cat, reason);
@@ -1715,6 +1740,7 @@ jobs:
               TBuf8<64> b;
               b.Format(_L8("exception handler installed -> %d"), r);
               Wl4Log(b);
+              if (r != KErrNone) { Wl4Log(_L8("!!! exception handler NOT active (EKA2L1 lacks syscall 0x5B): faults will not be logged, use LAST BREADCRUMB and probe lines")); }
               }
 
           extern "C" void plat_install_exc(void) { Wl4InstallExc(); }
@@ -1795,6 +1821,7 @@ jobs:
           int   wl4_copy_frame(unsigned *out240x160);
           int   wl4_trap_code(void);                 /* 0 = none */
           int   wl4_dump_log(char *out, int max);
+          int   wl4_stage_info(char *out, int max, unsigned *seq);  /* last breadcrumb of the game thread (survives a thread death) */
           void  wl4_audio_set_enabled(int on);
           void  wl4_audio_render(short *out, int frames);   /* 22050 Hz mono, any thread */
           /* ---- platform hooks implemented in C++ (wl4_plat.cpp) ---- */
@@ -1839,6 +1866,9 @@ jobs:
           static uint32_t g_buf[2][GBA_W * GBA_H];
           static volatile int g_idx, g_presented, g_frames, g_stop, g_running, g_paused, g_trap, g_skipNow, g_fs = -1, g_ready;
           static const unsigned char *g_rom; static unsigned g_romSize;
+          /* ---- breadcrumbs: set (no I/O) right before every risky memory access; the UI thread prints them when the thread dies or stalls ---- */
+          static const char * volatile g_stageName; static volatile unsigned g_stageA, g_stageB, g_stageSeq;
+          #define STAGE(n, a, b) do { g_stageSeq++; g_stageName = (n); g_stageA = (unsigned)(uintptr_t)(a); g_stageB = (unsigned)(uintptr_t)(b); } while (0)
           static uint8_t g_save[GBA_SRAM_SIZE]; static int g_haveSave;
 
           /* ---- tiny log ring (dumped to a file by the UI on stop/trap) ---- */
@@ -1853,6 +1883,10 @@ jobs:
               for (unsigned i = first; i < n; i++) { const char *l = g_log[i % 24]; while (*l && o < max - 2) out[o++] = *l++; out[o++] = 10; }
               if (o < max) out[o] = 0;
               return o;
+          }
+          int wl4_stage_info(char *out, int max, unsigned *seq) {
+              const char *n = g_stageName; if (seq) *seq = g_stageSeq;
+              return snprintf(out, max, "stage '%s' a=%x b=%x seq=%u", n ? n : "(none)", g_stageA, g_stageB, g_stageSeq);
           }
           extern unsigned wl4_commit_end;
           unsigned wl4_rom_commit_size(void) { return g_romSize ? ((g_romSize + 0xFFFu) & ~0xFFFu) : 0x800000u; }
@@ -1911,6 +1945,40 @@ jobs:
               else g_skipNow = (fsc++ % (g_fs + 1)) != 0;
           }
 
+          static void probe_page(const char *what, unsigned addr, int write) {
+              volatile unsigned char *p = (volatile unsigned char *)(uintptr_t)addr; unsigned char v;
+              STAGE(what, addr, write);
+              wl4_logf("probe %s @%x read...", what, addr);
+              v = *p;
+              if (!write) { wl4_logf("probe %s @%x read ok", what, addr); return; }
+              wl4_logf("probe %s @%x read ok, write...", what, addr);
+              *p = v;
+              wl4_logf("probe %s @%x write ok", what, addr);
+          }
+
+          /* touch first+last page of every region from THIS thread BEFORE anything big happens:
+             the last "probe ..." line in wl4_boot.log is the region this thread cannot access. */
+          static void probe_regions(void) {
+              static const unsigned R[8][2] = {{0x00000000u,0x400000u},{0x02000000u,0x40000u},{0x03000000u,0x10000u},{0x04000000u,0x10000u},
+                  {0x05000000u,0x10000u},{0x06000000u,0x20000u},{0x07000000u,0x10000u},{0x0E000000u,0x10000u}};
+              static const char *const NM[8] = {"r0000","r0200","r0300","r0400","r0500","r0600","r0700","r0E00"};
+              unsigned i;
+              wl4_logf("probe: chunk view %x..%x", (unsigned)(uintptr_t)g_mem, (unsigned)(uintptr_t)g_mem + (unsigned)g_inst.w2c_memory.size);
+              probe_page("rom src first", (unsigned)(uintptr_t)g_rom, 0);
+              probe_page("rom src last", (unsigned)(uintptr_t)g_rom + g_romSize - 1, 0);
+              for (i = 0; i < 8; i++) {
+                  probe_page(NM[i], (unsigned)(uintptr_t)g_mem + R[i][0], 1);
+                  probe_page(NM[i], (unsigned)(uintptr_t)g_mem + R[i][0] + R[i][1] - 1, 1);
+              }
+              probe_page("ROM@08 first", (unsigned)(uintptr_t)g_mem + GBA_ROM_BASE, 1);
+              probe_page("ROM@08 last", (unsigned)(uintptr_t)g_mem + GBA_ROM_BASE + wl4_rom_commit_size() - 1, 1);
+              probe_page("data@0A first", (unsigned)(uintptr_t)g_mem + 0x0A000000u, 1);
+              probe_page("data@0A last", (unsigned)(uintptr_t)g_mem + wl4_commit_end - 1, 1);
+              probe_page("rom_image first", (unsigned)(uintptr_t)g_mem + (unsigned)g_inst.w2c_rom_image, 1);
+              probe_page("rom_image last", (unsigned)(uintptr_t)g_mem + (unsigned)g_inst.w2c_rom_image + g_romSize - 1, 1);
+              wl4_logf("probe: ALL REGIONS OK from game thread");
+          }
+
           static void copy_chunked(uint8_t *dst, const unsigned char *src, unsigned n, const char *name) {
               unsigned off = 0, i, t0 = plat_now_ms();
               volatile unsigned sink = 0;
@@ -1918,19 +1986,43 @@ jobs:
               wl4_logf("copy %s: %u KB in 64 KB steps (yield=%d verbose=%d)", name, n >> 10, yield, verbose);
               while (off < n) {
                   unsigned c = n - off > 0x10000u ? 0x10000u : n - off;
-                  /* the line is written BEFORE touching memory: after a crash the last "cp" line names the faulting step.
-                     verbose.flag adds per-phase lines ("src ok"/"dst ok") to tell source / destination / memcpy apart. */
-                  if (verbose || (off & 0xFFFFFu) == 0) wl4_logf("cp %s %x s=%x d=%x", name, off, (unsigned)(uintptr_t)(src + off), (unsigned)(uintptr_t)(dst + off));
-                  for (i = 0; i < c; i += 0x1000u) sink += *(volatile const unsigned char *)(src + off + i);
+                  int loud = verbose || off == 0 || (off & 0xFFFFFu) == 0;   /* first step: every page is logged synchronously */
+                  if (loud) wl4_logf("cp %s %x s=%x d=%x len=%x", name, off, (unsigned)(uintptr_t)(src + off), (unsigned)(uintptr_t)(dst + off), c);
+                  for (i = 0; i < c; i += 0x1000u) {
+                      STAGE("copy:src-read", src + off + i, off + i);
+                      if (off == 0) wl4_logf("  src-read page %x (abs %x)", i, (unsigned)(uintptr_t)(src + off + i));
+                      sink += *(volatile const unsigned char *)(src + off + i);
+                  }
+                  STAGE("copy:src-read-last", src + off + c - 1, off + c - 1);
                   sink += *(volatile const unsigned char *)(src + off + c - 1);
-                  if (verbose) wl4_logf("  src ok");
-                  for (i = 0; i < c; i += 0x1000u) *(volatile unsigned char *)(dst + off + i) = 0;
+                  if (loud) wl4_logf("  src ok");
+                  {
+                      int er = plat_mem_ensure((unsigned)(dst + off - g_mem), c);
+                      if (loud || er != 0) wl4_logf("  dst ensure off=%x len=%x -> %d", (unsigned)(dst + off - g_mem), c, er);
+                      if (er < 0) { wl4_logf("FATAL: cannot commit ROM destination"); g_trap = 1002; g_running = 0; return; }
+                  }
+                  for (i = 0; i < c; i += 0x1000u) {
+                      STAGE("copy:dst-write", dst + off + i, off + i);
+                      if (off == 0) wl4_logf("  dst-write page %x (abs %x)", i, (unsigned)(uintptr_t)(dst + off + i));
+                      *(volatile unsigned char *)(dst + off + i) = 0;
+                  }
+                  STAGE("copy:dst-write-last", dst + off + c - 1, off + c - 1);
                   *(volatile unsigned char *)(dst + off + c - 1) = 0;
-                  if (verbose) wl4_logf("  dst ok");
-                  memcpy(dst + off, src + off, c);
+                  if (loud) wl4_logf("  dst ok");
+                  {
+                      unsigned k;
+                      for (k = 0; k < c; k += 0x1000u) {
+                          unsigned n4 = c - k > 0x1000u ? 0x1000u : c - k;
+                          STAGE("copy:memcpy", dst + off + k, src + off + k);
+                          if (off == 0) wl4_logf("  memcpy page %x d=%x s=%x", k, (unsigned)(uintptr_t)(dst + off + k), (unsigned)(uintptr_t)(src + off + k));
+                          memcpy(dst + off + k, src + off + k, n4);
+                      }
+                  }
+                  if (loud) wl4_logf("  memcpy ok");
                   off += c;
                   if (yield) plat_sleep_us(2000);
               }
+              STAGE("copy:done", n, 0);
               wl4_logf("copy %s done: %u ms", name, plat_now_ms() - t0);
           }
 
@@ -1948,6 +2040,7 @@ jobs:
               wl4_logf("game thread start, rom=%u bytes", g_romSize);
               wasm_rt_init();
               g_env.inst = &g_inst;
+              STAGE("instantiate", 0, 0);
               wl4_logf("instantiate: begin");
               wasm2c_wl4_instantiate(&g_inst, &g_env);
               wl4_logf("instantiate: done, mem=%x size=%x rom_image=%x", (unsigned)(uintptr_t)g_inst.w2c_memory.data, (unsigned)g_inst.w2c_memory.size, (unsigned)g_inst.w2c_rom_image);
@@ -1967,6 +2060,8 @@ jobs:
               wl4_logf("step: ROM copy, g_mem=%x rom=%x size=%x", (unsigned)(uintptr_t)g_mem, (unsigned)(uintptr_t)g_rom, g_romSize);
               if (g_romSize > 0x02000000u || GBA_ROM_BASE + g_romSize > g_inst.w2c_memory.size || (unsigned)g_inst.w2c_rom_image + g_romSize > g_inst.w2c_memory.size) {
                   wl4_logf("ROM does not fit"); g_trap = 1000; g_running = 0; return 0; }
+              probe_regions();
+              STAGE("before ROM copy", 0, 0);
               copy_chunked(g_mem + GBA_ROM_BASE, g_rom, g_romSize, "rom@08000000");
               if (!g_running) return 0;
               copy_chunked(g_mem + g_inst.w2c_rom_image, g_rom, g_romSize, "rom_image");
@@ -1974,6 +2069,7 @@ jobs:
               g_ready = 1;
               plat_log_mem("after ROM copy");
               wl4_logf("ROM copied, entering AgbMain, stack used=%u", stack_used());
+              STAGE("AgbMain running", 0, 0);
               w2c_wl4_AgbMain(&g_inst);
               wl4_logf("AgbMain returned");
               g_running = 0; return 0;
