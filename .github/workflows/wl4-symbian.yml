@@ -2610,16 +2610,18 @@ jobs:
             grep -n -i -E "elf2e32|error|\*\*\*" "$GITHUB_WORKSPACE/abld.log" | grep -v "e32variant\|-Winvalid-offsetof" | tail -25 || true
             exit 1
           fi
-          if ! makesis -v wl4.pkg wl4.sis; then
+          # the gnupoc makesis-4 rejects a relative output name ("invalid destination file", even for a header-only pkg): try absolute paths first
+          D="$PWD"
+          if ! { makesis -v "$D/wl4.pkg" "$D/wl4.sis" || makesis -v wl4.pkg || makesis -v -d "$D" "$D/wl4.pkg" "$D/wl4.sis"; } || [ ! -s "$D/wl4.sis" ]; then
             echo "::group::makesis failed: pkg with hidden characters"
             cat -A wl4.pkg
             echo "::endgroup::"
             echo "::group::makesis bisect (header alone, then header + each file line)"
             grep -v '^"' wl4.pkg > hdr.pkg || true
-            ( makesis hdr.pkg hdr.sis >/dev/null 2>&1 && echo "PASS header only" ) || echo "FAIL header only"
+            ( makesis "$D/hdr.pkg" "$D/hdr.sis" >/dev/null 2>&1 && echo "PASS header only" ) || echo "FAIL header only"
             grep '^"' wl4.pkg | while IFS= read -r line; do
               { cat hdr.pkg; printf '%s\n' "$line"; } > one.pkg
-              if makesis one.pkg one.sis >/dev/null 2>&1; then echo "PASS $line"; else echo "FAIL $line"; fi
+              if makesis "$D/one.pkg" "$D/one.sis" >/dev/null 2>&1; then echo "PASS $line"; else echo "FAIL $line"; fi
             done
             echo "::endgroup::"
             exit 1
