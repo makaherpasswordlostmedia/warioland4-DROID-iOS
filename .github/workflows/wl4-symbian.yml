@@ -1129,6 +1129,7 @@ jobs:
                   return;
                   }
               iThreadOpen = ETrue;
+              plat_start_watchdog();
               iThread.SetPriority(EPriorityNormal);
               iThread.Resume();
               iStarted = ETrue;
@@ -1248,6 +1249,8 @@ jobs:
                   c8.Copy(cat);
                   lg.Append(c8);
                   Wl4Log(lg);
+                  plat_log_crumb("game thread died");
+                  Wl4Log(_L8("    exit type: 0=kill 1=terminate 2=panic 3=pending; category KERN-EXEC 3 = access violation (bad pointer / uncommitted page), KERN-EXEC 0 = bad handle"));
                   WriteLog();
                   TBuf<64> m;
                   m.Format(_L("Game thread died: %S %d"), &cat, reason);
@@ -1263,6 +1266,7 @@ jobs:
                   TBuf8<64> tl;
                   tl.Format(_L8("game stopped, wasm trap code %d, mem error %d"), wl4_trap_code(), 0);
                   Wl4Log(tl);
+                  plat_log_crumb("game stopped");
                   m.Format(_L("Game stopped (trap %d). See .log"), wl4_trap_code());
                   Msg(m, _L("Tap to exit."));
                   DrawNow();
@@ -1612,6 +1616,49 @@ jobs:
               if (us >= 500) { User::After(TTimeIntervalMicroSeconds32((TInt)us)); }
               }
 
+          volatile unsigned wl4_crumb[8];
+
+          void plat_log_crumb(const char* tag)
+              {
+              TBuf8<200> b;
+              TBuf8<40> t;
+              t.Copy(TPtrC8((const TUint8*)tag));
+              b.Format(_L8("CRUMB[%S] stage=%u phase=%u off=%x src=%x dst=%x seq=%u frames=%u | free=%u KB"),
+                  &t, wl4_crumb[0], wl4_crumb[1], wl4_crumb[2], wl4_crumb[3], wl4_crumb[4], wl4_crumb[5], wl4_crumb[6], plat_free_kb());
+              Wl4Log(b);
+              }
+
+          static TInt Wl4WatchFn(TAny*)
+              {
+              for (TUint n = 1; ; n++)
+                  {
+                  User::After(1000000);
+                  if (n <= 40 || (n % 10) == 0)
+                      {
+                      TBuf8<24> t;
+                      t.Format(_L8("watchdog %u"), n);
+                      TBuf8<200> b;
+                      b.Format(_L8("CRUMB[%S] stage=%u phase=%u off=%x src=%x dst=%x seq=%u frames=%u | free=%u KB"),
+                          &t, wl4_crumb[0], wl4_crumb[1], wl4_crumb[2], wl4_crumb[3], wl4_crumb[4], wl4_crumb[5], wl4_crumb[6], plat_free_kb());
+                      Wl4Log(b);
+                      }
+                  }
+              return 0;
+              }
+
+          void plat_start_watchdog(void)
+              {
+              static TBool started = EFalse;
+              if (started) { return; }
+              started = ETrue;
+              RThread t;
+              TInt err = t.Create(_L("wl4watch"), Wl4WatchFn, 0x2000, 0x4000, 0x20000, NULL, EOwnerProcess);
+              TBuf8<64> b;
+              b.Format(_L8("watchdog thread create -> %d"), err);
+              Wl4Log(b);
+              if (err == KErrNone) { t.SetPriority(EPriorityMore); t.Resume(); t.Close(); }
+              }
+
           }  // extern "C"
           WL4_EOF
           mkdir -p symbian/app/src
@@ -1653,6 +1700,7 @@ jobs:
                   f.Write(head);
                   f.Write(aMsg.Left(300));
                   f.Write(_L8("\r\n"));
+                  f.Flush();   // push to the FS now: a hard reset / hang must not eat the last lines
                   f.Close();
                   }
               fs.Close();
@@ -1799,6 +1847,13 @@ jobs:
               TBuf8<220> b;
               b.Format(_L8("!!! EXCEPTION type=%d thread=%S"), (TInt)aType, &nm);
               Wl4Log(b);
+              {
+              TUint sp; TUint spv = (TUint)&sp;
+              TBuf8<120> sb;
+              sb.Format(_L8("    handler local at %x (approx SP); stack of this thread: see 'thread stack top' line"), spv);
+              Wl4Log(sb);
+              }
+              plat_log_crumb("exception");
               Wl4Log(_L8("    (1=div0 6=bad-opcode 8=stack-fault 9=access-violation 11=alignment 12=page-fault 20=abort 23=data-abort 24=code-abort)"));
               Wl4Log(_L8("    page-fault/access-violation = touched memory that is not committed (see 'chunk commit' lines); last cp/step lines show how far boot got"));
               me.Panic(_L("WL4-EXC"), (TInt)aType);
@@ -1808,7 +1863,7 @@ jobs:
               {
               TInt r = User::SetExceptionHandler(Wl4ExcHandler, 0xFFFFFFFF);
               TBuf8<64> b;
-              b.Format(_L8("exception handler installed -> %d"), r);
+              b.Format(_L8("exception handler installed (ret %d; value is not meaningful on S^3, no *** line above = handler never ran)"), r);
               Wl4Log(b);
               }
 
@@ -1907,6 +1962,12 @@ jobs:
           void  plat_log_mem(const char *tag);  /* free RAM / heap snapshot into the log */
           void  plat_install_exc(void);         /* per-thread exception logger */
           void  plat_log(const char *msg);      /* appended to wl4_boot.log immediately */
+          /* breadcrumb: where the game thread is right now. [0]=stage 1 entry,2 instantiate,3 hal_init,4 save,5 rom@08000000 copy,6 rom_image copy,
+             7 AgbMain running,8 returned; [1]=phase 1 reading src,2 writing dst,3 memcpy,4 step done; [2]=offset [3]=src [4]=dst [5]=seq [6]=frames */
+          extern volatile unsigned wl4_crumb[8];
+          #define WL4_CRUMB(st, ph, o, sp, dp) (wl4_crumb[0] = (unsigned)(st), wl4_crumb[1] = (unsigned)(ph), wl4_crumb[2] = (unsigned)(o), wl4_crumb[3] = (unsigned)(sp), wl4_crumb[4] = (unsigned)(dp), wl4_crumb[5]++)
+          void  plat_start_watchdog(void);      /* separate high-priority thread: logs the breadcrumb every second (tells hang / kill / reset apart) */
+          void  plat_log_crumb(const char *tag);  /* one-line dump of the breadcrumb */
           unsigned plat_now_ms(void);
           void  plat_sleep_us(unsigned us);
           #ifdef __cplusplus
@@ -1959,6 +2020,7 @@ jobs:
           void wl4_trap(wasm_rt_trap_t code) {
               g_trap = (int)code + 1;
               wl4_logf("stack used at trap=%u max=%u", stack_used(), g_stackMax);
+              plat_log_crumb("wasm trap");
               wl4_logf("WASM TRAP %d (1=oob 2=int_overflow 3=div0 4=conv 5=unreachable 6=call_indirect ...) frame %d", (int)code, g_frames);
               g_running = 0; plat_exit_thread();
           }
@@ -1992,6 +2054,7 @@ jobs:
               wl4_audio_poll();
               if (!g_skipNow) { int i = g_idx ^ 1; memcpy(g_buf[i], hal_framebuffer(), sizeof g_buf[0]); g_idx = i; g_presented++; }
               g_frames++;
+              wl4_crumb[6] = (unsigned)g_frames;
               if (g_frames == 1 || (g_frames % 600) == 0) wl4_logf("frame %d (presented %d) tick %u stack=%u max=%u", g_frames, g_presented, plat_now_ms(), stack_used(), g_stackMax);
               if (g_stop) { g_running = 0; plat_exit_thread(); }
               while (g_paused && !g_stop) { plat_sleep_us(16000); init = 0; }
@@ -2006,7 +2069,7 @@ jobs:
               else g_skipNow = (fsc++ % (g_fs + 1)) != 0;
           }
 
-          static void copy_chunked(uint8_t *dst, const unsigned char *src, unsigned n, const char *name) {
+          static void copy_chunked(uint8_t *dst, const unsigned char *src, unsigned n, const char *name, unsigned stage) {
               unsigned off = 0, i, t0 = plat_now_ms();
               volatile unsigned sink = 0;
               int yield = plat_flag("yield.flag"), verbose = plat_flag("verbose.flag");
@@ -2015,14 +2078,20 @@ jobs:
                   unsigned c = n - off > 0x10000u ? 0x10000u : n - off;
                   /* the line is written BEFORE touching memory: after a crash the last "cp" line names the faulting step.
                      verbose.flag adds per-phase lines ("src ok"/"dst ok") to tell source / destination / memcpy apart. */
-                  if (verbose || (off & 0xFFFFFu) == 0) wl4_logf("cp %s %x s=%x d=%x", name, off, (unsigned)(uintptr_t)(src + off), (unsigned)(uintptr_t)(dst + off));
+                  int vb = verbose || off < 0x40000u;  /* first 4 steps always fully logged: pinpoints src / dst / memcpy without a verbose.flag */
+                  WL4_CRUMB(stage, 1, off, (uintptr_t)(src + off), (uintptr_t)(dst + off));
+                  wl4_logf("cp %s %x s=%x d=%x n=%x", name, off, (unsigned)(uintptr_t)(src + off), (unsigned)(uintptr_t)(dst + off), c);
                   for (i = 0; i < c; i += 0x1000u) sink += *(volatile const unsigned char *)(src + off + i);
                   sink += *(volatile const unsigned char *)(src + off + c - 1);
-                  if (verbose) wl4_logf("  src ok");
+                  if (vb) wl4_logf("  src ok");
+                  wl4_crumb[1] = 2;
                   for (i = 0; i < c; i += 0x1000u) *(volatile unsigned char *)(dst + off + i) = 0;
                   *(volatile unsigned char *)(dst + off + c - 1) = 0;
-                  if (verbose) wl4_logf("  dst ok");
+                  if (vb) wl4_logf("  dst ok");
+                  wl4_crumb[1] = 3;
                   memcpy(dst + off, src + off, c);
+                  wl4_crumb[1] = 4;
+                  if (vb) wl4_logf("  memcpy ok");
                   off += c;
                   if (yield) plat_sleep_us(2000);
               }
@@ -2038,14 +2107,17 @@ jobs:
           int wl4_thread_main(void *arg) {
               volatile char marker; (void)arg;
               g_stackTop = (unsigned)(uintptr_t)&marker;
+              WL4_CRUMB(1, 0, 0, 0, 0);
               wl4_logf("thread stack top=%x (2 MB stack), sizeof(instance)=%u", g_stackTop, (unsigned)sizeof(g_inst));
               plat_log_mem("game thread start");
               wl4_logf("game thread start, rom=%u bytes", g_romSize);
               wasm_rt_init();
               g_env.inst = &g_inst;
+              WL4_CRUMB(2, 0, 0, 0, 0);
               wl4_logf("instantiate: begin");
               wasm2c_wl4_instantiate(&g_inst, &g_env);
               wl4_logf("instantiate: done, mem=%x size=%x rom_image=%x", (unsigned)(uintptr_t)g_inst.w2c_memory.data, (unsigned)g_inst.w2c_memory.size, (unsigned)g_inst.w2c_rom_image);
+              WL4_CRUMB(3, 0, 0, 0, 0);
               hal_init(g_inst.w2c_memory.data, g_inst.w2c_memory.size);
               wl4_logf("hal_init done, stack used=%u", stack_used());
               plat_log_mem("after instantiate+hal_init");
@@ -2055,6 +2127,7 @@ jobs:
               }
               wl4_logf("step: set callbacks");
               HalCallbacks cb = { cb_vblank, cb_hblank, cb_vcount, cb_frame }; hal_set_callbacks(&cb);
+              WL4_CRUMB(4, 0, 0, 0, 0);
               wl4_logf("step: restore save (have=%d) sram=%x", g_haveSave, (unsigned)(uintptr_t)hal_sram());
               if (g_haveSave) memcpy(hal_sram(), g_save, GBA_SRAM_SIZE);
               plat_log_addr("rom buf (game thread view)", (unsigned)(uintptr_t)g_rom, g_romSize);
@@ -2062,14 +2135,16 @@ jobs:
               wl4_logf("step: ROM copy, g_mem=%x rom=%x size=%x", (unsigned)(uintptr_t)g_mem, (unsigned)(uintptr_t)g_rom, g_romSize);
               if (g_romSize > 0x02000000u || GBA_ROM_BASE + g_romSize > g_inst.w2c_memory.size || (unsigned)g_inst.w2c_rom_image + g_romSize > g_inst.w2c_memory.size) {
                   wl4_logf("ROM does not fit"); g_trap = 1000; g_running = 0; return 0; }
-              copy_chunked(g_mem + GBA_ROM_BASE, g_rom, g_romSize, "rom@08000000");
+              copy_chunked(g_mem + GBA_ROM_BASE, g_rom, g_romSize, "rom@08000000", 5);
               if (!g_running) return 0;
-              copy_chunked(g_mem + g_inst.w2c_rom_image, g_rom, g_romSize, "rom_image");
+              copy_chunked(g_mem + g_inst.w2c_rom_image, g_rom, g_romSize, "rom_image", 6);
               if (!g_running) return 0;
               g_ready = 1;
               plat_log_mem("after ROM copy");
+              WL4_CRUMB(7, 0, 0, 0, 0);
               wl4_logf("ROM copied, entering AgbMain, stack used=%u", stack_used());
               w2c_wl4_AgbMain(&g_inst);
+              WL4_CRUMB(8, 0, 0, 0, 0);
               wl4_logf("AgbMain returned");
               g_running = 0; return 0;
           }
