@@ -303,7 +303,7 @@ jobs:
             ~/symbian
             ~/gnupoc
             ~/gnupoc-package
-          key: symbian-sdk-v2-${{ env.GNUPOC_COMMIT }}-${{ hashFiles('.github/workflows/wl4-symbian.yml') }}
+          key: symbian-sdk-v3-${{ env.GNUPOC_COMMIT }}
 
       - name: Build gnupoc tools and install SDK (cache miss)
         if: steps.cache.outputs.cache-hit != 'true'
@@ -367,11 +367,12 @@ jobs:
           fi
           file "$HOME/symbian/dl/sdk.zip"
           ls gnupoc-package/sdks
-          I="${SDK_INSTALLER:-$(ls gnupoc-package/sdks | grep -E 'install_gnupoc_(symbian3|s60_50|s60_5)' | head -1)}"
+          I="${SDK_INSTALLER:-$(ls gnupoc-package/sdks | grep -E '^install_gnupoc_symbian3$' | head -1)}"
           test -n "$I" || { echo "::error::no suitable install_gnupoc_* script; set SYMBIAN_SDK_INSTALLER"; exit 1; }
           echo "using installer: $I"
-          bash "gnupoc-package/sdks/$I" "$HOME/symbian/dl/sdk.zip" "$HOME/symbian/sdk"
+          ( cd gnupoc-package/sdks && echo "--- head of $I:" && sed -n '1,40p' "$I" && bash "./$I" "$HOME/symbian/dl/sdk.zip" "$HOME/symbian/sdk" )
           bash gnupoc-package/sdks/install_wrapper "$HOME/gnupoc" || true
+          rm -f "$HOME/symbian/dl/sdk.zip"   # keep the 800 MB archive out of the cache
           echo "::endgroup::"
 
       - name: Save tools and SDK cache
