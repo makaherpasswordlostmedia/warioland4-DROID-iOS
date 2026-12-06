@@ -2610,21 +2610,30 @@ jobs:
             grep -n -i -E "elf2e32|error|\*\*\*" "$GITHUB_WORKSPACE/abld.log" | grep -v "e32variant\|-Winvalid-offsetof" | tail -25 || true
             exit 1
           fi
-          # gnupoc makesis-4: the bisect showed header + every single file passes WITHOUT -v, while the old chain started with "-v" (which
-          # fails here and printed nothing useful). Run without -v first, keep each attempt's output, accept only exit 0 + non-empty .sis.
+          # gnupoc makesis-4 prints its help page (exit 0, no .sis) when an argument starts with "/" (treated as a Windows-style switch) and
+          # rejects a bare relative output name ("invalid destination file"). So: try only relative / "./" arguments, and also a pkg whose
+          # file sources are copied next to it and referenced relatively. Success = non-empty wl4.sis and no help page in the output.
           D="$PWD"
+          mkdir -p "$D/f"
+          sed -n 's/^"\([^"]*\)"-.*/\1/p' wl4.pkg | while IFS= read -r src; do cp -f "$src" "$D/f/"; done
+          sed -e 's|^"[^"]*/\([^/"]*\)"-|"f/\1"-|' wl4.pkg > wl4rel.pkg
           made=0
-          for mode in plain-abs plain-rel verbose-abs; do
-            rm -f "$D/wl4.sis"
-            case "$mode" in
-              plain-abs)   makesis "$D/wl4.pkg" "$D/wl4.sis" >"$D/makesis.$mode.log" 2>&1 ;;
-              plain-rel)   makesis wl4.pkg wl4.sis >"$D/makesis.$mode.log" 2>&1 ;;
-              verbose-abs) makesis -v "$D/wl4.pkg" "$D/wl4.sis" >"$D/makesis.$mode.log" 2>&1 ;;
-            esac && rc=0 || rc=$?
-            echo "makesis attempt $mode: exit $rc, sis size $(stat -c %s "$D/wl4.sis" 2>/dev/null || echo 0)"
-            # makesis-4 prints its help page and still exits 0 when it cannot parse the pkg, so also require a non-empty .sis
-            if [ "$rc" = 0 ] && [ -s "$D/wl4.sis" ] && ! grep -q "PKG File format help" "$D/makesis.$mode.log"; then made=1; break; fi
-          done
+          i=0
+          try() {  # try <label> <cmd...>
+            i=$((i+1)); local lbl="$1"; shift
+            rm -f "$D/wl4.sis" "$D/wl4rel.sis"
+            ( cd "$D" && "$@" ) >"$D/makesis.$i.log" 2>&1 && rc=0 || rc=$?
+            [ -s "$D/wl4rel.sis" ] && [ ! -s "$D/wl4.sis" ] && mv "$D/wl4rel.sis" "$D/wl4.sis"
+            echo "makesis attempt $i ($lbl): exit $rc, sis size $(stat -c %s "$D/wl4.sis" 2>/dev/null || echo 0)"
+            if [ "$rc" = 0 ] && [ -s "$D/wl4.sis" ] && ! grep -q "PKG File format help" "$D/makesis.$i.log"; then made=1; return 0; fi
+            return 1
+          }
+          try "rel pkg, no sis arg"       makesis wl4rel.pkg ||
+          try "rel pkg, ./sis"            makesis ./wl4rel.pkg ./wl4rel.sis ||
+          try "abs-src pkg, no sis arg"   makesis wl4.pkg ||
+          try "abs-src pkg, ./sis"        makesis ./wl4.pkg ./wl4.sis ||
+          try "rel pkg, -d ."             makesis -d . wl4rel.pkg ||
+          try "rel pkg, -v, no sis arg"   makesis -v wl4rel.pkg || true
           if [ "$made" != 1 ]; then
             for f in "$D"/makesis.*.log; do
               echo "::group::$(basename "$f") (first 40 lines)"; head -n 40 "$f"; echo "::endgroup::"
@@ -2642,7 +2651,7 @@ jobs:
             echo "::endgroup::"
             exit 1
           fi
-          rm -f wl4.pkg hdr.pkg one.pkg hdr.sis one.sis makesis.*.log
+          rm -rf wl4.pkg wl4rel.pkg hdr.pkg one.pkg hdr.sis one.sis makesis.*.log f
           ls -l
 
       - uses: actions/upload-artifact@v4
