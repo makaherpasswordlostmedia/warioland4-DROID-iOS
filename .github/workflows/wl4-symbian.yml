@@ -665,11 +665,11 @@ jobs:
           #{"Wario Land 4"},(0xE1A5B0CE),1,0,0
           %{"wasm2c Symbian port"}
           :"Symbian port"
-          [0x20022E6D], 0, 0, 0, {"S60ProductID"}
-          [0x1028315F], 0, 0, 0, {"S60ProductID"}
-          [0x102752AE], 0, 0, 0, {"S60ProductID"}
-          [0x102032BE], 0, 0, 0, {"S60ProductID"}
-          [0x101F7961], 0, 0, 0, {"S60ProductID"}
+          (0x20022E6D), 0, 0, 0, {"S60ProductID"}
+          (0x1028315F), 0, 0, 0, {"S60ProductID"}
+          (0x102752AE), 0, 0, 0, {"S60ProductID"}
+          (0x102032BE), 0, 0, 0, {"S60ProductID"}
+          (0x101F7961), 0, 0, 0, {"S60ProductID"}
           "$(epocroot)epoc32/release/$(platform)/$(target)/wl4.exe"-"!:\sys\bin\wl4.exe"
           "$(epocroot)epoc32/data/z/resource/apps/wl4.rsc"-"!:\resource\apps\wl4.rsc"
           "$(epocroot)epoc32/data/z/private/10003a3f/import/apps/wl4_reg.rsc"-"!:\private\10003a3f\import\apps\wl4_reg.rsc"
@@ -2622,7 +2622,8 @@ jobs:
               verbose-abs) makesis -v "$D/wl4.pkg" "$D/wl4.sis" >"$D/makesis.$mode.log" 2>&1 ;;
             esac && rc=0 || rc=$?
             echo "makesis attempt $mode: exit $rc, sis size $(stat -c %s "$D/wl4.sis" 2>/dev/null || echo 0)"
-            if [ "$rc" = 0 ] && [ -s "$D/wl4.sis" ]; then made=1; break; fi
+            # makesis-4 prints its help page and still exits 0 when it cannot parse the pkg, so also require a non-empty .sis
+            if [ "$rc" = 0 ] && [ -s "$D/wl4.sis" ] && ! grep -q "PKG File format help" "$D/makesis.$mode.log"; then made=1; break; fi
           done
           if [ "$made" != 1 ]; then
             for f in "$D"/makesis.*.log; do
