@@ -319,9 +319,32 @@ jobs:
 
           echo "::group::gnupoc tools (makesis, rcomp, bmconv, ...)"
           # these tools are 2010-era C++: build them with a permissive g++ (e.g. pointer > 0 comparisons are errors in GCC 11)
+          # makesis-4 uses the OpenSSL 1.0 API (EVP_dss1, X509_OBJECT, ...): build 1.0.2u statically and point the tool builds at it
+          OSSL="$HOME/symbian/openssl102"
+          mkdir -p "$HOME/src" "$OSSL"
+          cd "$HOME/src"
+          wget -q -O ossl.tgz https://github.com/openssl/openssl/archive/refs/tags/OpenSSL_1_0_2u.tar.gz \
+            || wget -q -O ossl.tgz https://www.openssl.org/source/old/1.0.2/openssl-1.0.2u.tar.gz
+          tar xzf ossl.tgz
+          cd "$(ls -d openssl-* | head -1)"
+          ./config --prefix="$OSSL" --openssldir="$OSSL/ssl" no-shared no-asm no-tests -fPIC -w > /dev/null
+          make -j"$(nproc)" build_libs > /dev/null 2>&1 || make build_libs 2>&1 | tail -n 40
+          mkdir -p "$OSSL/lib" "$OSSL/include"
+          cp libcrypto.a libssl.a "$OSSL/lib/"
+          cp -rL include/openssl "$OSSL/include/"
+          ls -l "$OSSL/lib"
+          cd "$HOME"
+
           mkdir -p "$HOME/permissive-bin"
-          printf '#!/bin/sh\nexec /usr/bin/g++ -fpermissive -Wno-write-strings "$@"\n' > "$HOME/permissive-bin/g++"
-          printf '#!/bin/sh\nexec /usr/bin/gcc -fpermissive -Wno-implicit-function-declaration "$@"\n' > "$HOME/permissive-bin/gcc"
+          cat > "$HOME/permissive-bin/g++" <<WRAP
+          #!/bin/sh
+          exec /usr/bin/g++ -fpermissive -Wno-write-strings -I$OSSL/include -L$OSSL/lib "\$@" -ldl -lpthread
+          WRAP
+          cat > "$HOME/permissive-bin/gcc" <<WRAP
+          #!/bin/sh
+          exec /usr/bin/gcc -fpermissive -Wno-implicit-function-declaration -I$OSSL/include -L$OSSL/lib "\$@" -ldl -lpthread
+          WRAP
+          sed -i 's/^ *//' "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
           chmod +x "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
           cd gnupoc-package/tools
           # -fpermissive does not cover this one: pointer ordered-compared with 0 is a hard error in GCC 11+
