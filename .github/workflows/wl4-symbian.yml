@@ -2610,7 +2610,20 @@ jobs:
             grep -n -i -E "elf2e32|error|\*\*\*" "$GITHUB_WORKSPACE/abld.log" | grep -v "e32variant\|-Winvalid-offsetof" | tail -25 || true
             exit 1
           fi
-          makesis -v wl4.pkg wl4.sis
+          if ! makesis -v wl4.pkg wl4.sis; then
+            echo "::group::makesis failed: pkg with hidden characters"
+            cat -A wl4.pkg
+            echo "::endgroup::"
+            echo "::group::makesis bisect (header alone, then header + each file line)"
+            grep -v '^"' wl4.pkg > hdr.pkg || true
+            ( makesis hdr.pkg hdr.sis >/dev/null 2>&1 && echo "PASS header only" ) || echo "FAIL header only"
+            grep '^"' wl4.pkg | while IFS= read -r line; do
+              { cat hdr.pkg; printf '%s\n' "$line"; } > one.pkg
+              if makesis one.pkg one.sis >/dev/null 2>&1; then echo "PASS $line"; else echo "FAIL $line"; fi
+            done
+            echo "::endgroup::"
+            exit 1
+          fi
           rm -f wl4.pkg
           ls -l
 
