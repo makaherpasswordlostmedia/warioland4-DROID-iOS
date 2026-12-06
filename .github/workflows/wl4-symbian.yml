@@ -2610,10 +2610,25 @@ jobs:
             grep -n -i -E "elf2e32|error|\*\*\*" "$GITHUB_WORKSPACE/abld.log" | grep -v "e32variant\|-Winvalid-offsetof" | tail -25 || true
             exit 1
           fi
-          # the gnupoc makesis-4 rejects a relative output name ("invalid destination file", even for a header-only pkg): try absolute paths first
+          # gnupoc makesis-4: the bisect showed header + every single file passes WITHOUT -v, while the old chain started with "-v" (which
+          # fails here and printed nothing useful). Run without -v first, keep each attempt's output, accept only exit 0 + non-empty .sis.
           D="$PWD"
-          if ! { makesis -v "$D/wl4.pkg" "$D/wl4.sis" || makesis -v wl4.pkg || makesis -v -d "$D" "$D/wl4.pkg" "$D/wl4.sis"; } || [ ! -s "$D/wl4.sis" ]; then
-            echo "::group::makesis failed: pkg with hidden characters"
+          made=0
+          for mode in plain-abs plain-rel verbose-abs; do
+            rm -f "$D/wl4.sis"
+            case "$mode" in
+              plain-abs)   makesis "$D/wl4.pkg" "$D/wl4.sis" >"$D/makesis.$mode.log" 2>&1 ;;
+              plain-rel)   makesis wl4.pkg wl4.sis >"$D/makesis.$mode.log" 2>&1 ;;
+              verbose-abs) makesis -v "$D/wl4.pkg" "$D/wl4.sis" >"$D/makesis.$mode.log" 2>&1 ;;
+            esac && rc=0 || rc=$?
+            echo "makesis attempt $mode: exit $rc, sis size $(stat -c %s "$D/wl4.sis" 2>/dev/null || echo 0)"
+            if [ "$rc" = 0 ] && [ -s "$D/wl4.sis" ]; then made=1; break; fi
+          done
+          if [ "$made" != 1 ]; then
+            for f in "$D"/makesis.*.log; do
+              echo "::group::$(basename "$f") (first 40 lines)"; head -n 40 "$f"; echo "::endgroup::"
+            done
+            echo "::group::wl4.pkg with hidden characters"
             cat -A wl4.pkg
             echo "::endgroup::"
             echo "::group::makesis bisect (header alone, then header + each file line)"
@@ -2626,7 +2641,7 @@ jobs:
             echo "::endgroup::"
             exit 1
           fi
-          rm -f wl4.pkg
+          rm -f wl4.pkg hdr.pkg one.pkg hdr.sis one.sis makesis.*.log
           ls -l
 
       - uses: actions/upload-artifact@v4
