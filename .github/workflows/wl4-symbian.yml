@@ -2599,7 +2599,18 @@ jobs:
           sed -e "s|\$(epocroot)|${EPOCROOT}|Ig" -e 's|\$(platform)|gcce|Ig' -e 's|\$(target)|urel|Ig' \
             symbian/app/sis/wl4.pkg > "$GITHUB_WORKSPACE/dist/wl4.pkg"
           cd "$GITHUB_WORKSPACE/dist"
-          makesis wl4.pkg wl4.sis
+          echo "--- release dir:"; ls -l "$EPOCROOT/epoc32/release/gcce/urel/" 2>&1 | grep -i "wl4" || echo "(no wl4* in release/gcce/urel)"
+          echo "--- files referenced by the pkg:"
+          MISSING=0
+          while IFS= read -r src; do
+            if [ -f "$src" ]; then echo "OK      $src"; else echo "MISSING $src"; MISSING=1; fi
+          done < <(sed -n 's/^"\([^"]*\)"-.*/\1/p' wl4.pkg)
+          if [ "$MISSING" = 1 ]; then
+            echo "::error::some files for the SIS were not produced (see MISSING above); the abld step uses -keepgoing, check abld.log"
+            grep -n -i -E "elf2e32|error|\*\*\*" "$GITHUB_WORKSPACE/abld.log" | grep -v "e32variant\|-Winvalid-offsetof" | tail -25 || true
+            exit 1
+          fi
+          makesis -v wl4.pkg wl4.sis
           rm -f wl4.pkg
           ls -l
 
