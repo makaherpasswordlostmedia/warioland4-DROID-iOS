@@ -324,6 +324,9 @@ jobs:
           printf '#!/bin/sh\nexec /usr/bin/gcc -fpermissive -Wno-implicit-function-declaration "$@"\n' > "$HOME/permissive-bin/gcc"
           chmod +x "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
           cd gnupoc-package/tools
+          # -fpermissive does not cover this one: pointer ordered-compared with 0 is a hard error in GCC 11+
+          grep -rl --include='*.cpp' --include='*.h' -E '\(foundPath > 0\)' . | xargs -r sed -i 's/(foundPath > 0)/(foundPath != 0)/g'
+          grep -rn 'foundPath' --include='*.cpp' . | head
           T="$(ls | grep -E '^install_eka2' | head -1)"
           test -n "$T" || { echo "::error::no install_eka2* script in gnupoc-package/tools"; ls; exit 1; }
           PATH="$HOME/permissive-bin:$PATH" bash "./$T" "$HOME/symbian/tools"
