@@ -399,16 +399,20 @@ jobs:
           test -d "$SDKDIR/epoc32" || { echo "::error::epoc32 not found under ~/symbian/sdk"; exit 1; }
           {
             echo "export EPOCROOT=\"$SDKDIR/\""
-            echo "export PATH=\"$(dirname "$CC"):$HOME/gnupoc:$HOME/symbian/tools/bin:$HOME/symbian/tools:$SDKDIR/epoc32/tools:\$PATH\""
+            echo "export PATH=\"$(dirname "$CC"):$HOME/symbian/tools/bin:$HOME/gnupoc:$HOME/symbian/tools:$SDKDIR/epoc32/tools:\$PATH\""
             # gnupoc's patched epoc32/tools wrappers use these natively built tools (rcomp, makesis, elf2e32, ...) instead of wine
             echo "export EKA2TOOLS=\"$HOME/symbian/tools/bin\""
             echo "export EKA1TOOLS=\"$HOME/symbian/tools/bin\""
           } > "$HOME/symbian-env.sh"
           cat "$HOME/symbian-env.sh"
           ln -sfn "$HOME/symbian/tools" "$HOME/csl-gcc"
-          echo "--- native tools:"; ls "$HOME/symbian/tools" "$HOME/symbian/tools/bin" 2>&1 | head -40
-          echo "--- wrapper epoc32/tools/rcomp:"; cat "$SDKDIR/epoc32/tools/rcomp" | head -30
-          echo "--- gnupoc-common.sh:"; cat "$HOME/gnupoc-package/sdks/gnupoc-common.sh" | head -30
+          # The SDK's epoc32/tools/* are wine wrappers around the Windows .exe files. Point them at the natively built tools instead.
+          for t in "$HOME"/symbian/tools/bin/*; do
+            n="$(basename "$t")"; w="$SDKDIR/epoc32/tools/$n"
+            if [ -f "$w" ] && grep -q wine "$w"; then
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$t" > "$w"; chmod +x "$w"; echo "native: $n"
+            fi
+          done
 
 
       - name: Write port sources (symbian/)
