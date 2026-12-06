@@ -342,7 +342,7 @@ jobs:
           WRAP
           cat > "$HOME/permissive-bin/gcc" <<WRAP
           #!/bin/sh
-          exec /usr/bin/gcc -fpermissive -Wno-implicit-function-declaration -I$OSSL/include -L$OSSL/lib "\$@" -ldl -lpthread
+          exec /usr/bin/gcc -D__alloca=alloca -D__stat=stat -Wno-implicit-function-declaration -I$OSSL/include -L$OSSL/lib "\$@" -ldl -lpthread
           WRAP
           sed -i 's/^ *//' "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
           chmod +x "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
