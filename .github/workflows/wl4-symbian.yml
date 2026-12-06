@@ -267,18 +267,45 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential perl python3 curl wget ca-certificates git unzip p7zip-full unshield \
             libgmp-dev libmpfr-dev libmpc-dev libisl-dev libssl-dev zlib1g-dev texinfo flex bison xz-utils bzip2 file
 
-      - name: Restore toolchain cache
+      - name: Restore GCC cache
+        id: cache-gcc
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/gcc-builds
+          key: symbian-gcc-v1-${{ env.GCC4SYMBIAN_COMMIT }}
+
+      - name: Build GCC for arm-none-symbianelf (cache miss)
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          set -eo pipefail
+          cd "$HOME"
+          git clone https://github.com/fedor4ever/GCC4Symbian GCC4Symbian
+          git -C GCC4Symbian checkout "$GCC4SYMBIAN_COMMIT"
+          # the final "make install" of GDB may fail (harmless); GCC itself is installed before that
+          ( cd GCC4Symbian && bash ./build-toolchain.sh ) > "$HOME/gcc-build.log" 2>&1 || true
+          tail -n 30 "$HOME/gcc-build.log"
+          CC="$(find "$HOME/gcc-builds" -type f -name arm-none-symbianelf-gcc | head -1)"
+          test -x "$CC" || { echo "::error::build-toolchain.sh did not produce arm-none-symbianelf-gcc"; exit 1; }
+          "$CC" --version | head -1
+
+      - name: Save GCC cache
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/gcc-builds
+          key: ${{ steps.cache-gcc.outputs.cache-primary-key }}
+
+      - name: Restore tools and SDK cache
         id: cache
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/gcc-builds
             ~/symbian
             ~/gnupoc
             ~/gnupoc-package
-          key: symbian-linux-v1-${{ env.GNUPOC_COMMIT }}-${{ env.GCC4SYMBIAN_COMMIT }}-${{ hashFiles('.github/workflows/wl4-symbian.yml') }}
+          key: symbian-sdk-v2-${{ env.GNUPOC_COMMIT }}-${{ hashFiles('.github/workflows/wl4-symbian.yml') }}
 
-      - name: Build GCC (arm-none-symbianelf), gnupoc tools and install SDK (cache miss)
+      - name: Build gnupoc tools and install SDK (cache miss)
         if: steps.cache.outputs.cache-hit != 'true'
         env:
           SDK_URL: ${{ vars.SYMBIAN_SDK_URL }}
@@ -289,23 +316,17 @@ jobs:
           cd "$HOME"
           git clone https://github.com/mstorsjo/gnupoc-package gnupoc-package
           git -C gnupoc-package checkout "$GNUPOC_COMMIT"
-          git clone https://github.com/fedor4ever/GCC4Symbian GCC4Symbian
-          git -C GCC4Symbian checkout "$GCC4SYMBIAN_COMMIT"
 
-          echo "::group::GCC for arm-none-symbianelf (GCC4Symbian/build-toolchain.sh)"
-          ( cd GCC4Symbian && bash ./build-toolchain.sh ) 2>&1 | tail -n 400
-          echo "::endgroup::"
-          CC="$(find "$HOME/gcc-builds" -type f -name arm-none-symbianelf-gcc | head -1)"
-          test -x "$CC" || { echo "::error::GCC4Symbian/build-toolchain.sh did not produce arm-none-symbianelf-gcc"; exit 1; }
-          "$CC" --version | head -1
-
-          echo "::group::gnupoc tools (makesis, rcomp, ...)"
-          ls gnupoc-package/tools
+          echo "::group::gnupoc tools (makesis, rcomp, bmconv, ...)"
+          # these tools are 2010-era C++: build them with a permissive g++ (e.g. pointer > 0 comparisons are errors in GCC 11)
+          mkdir -p "$HOME/permissive-bin"
+          printf '#!/bin/sh\nexec /usr/bin/g++ -fpermissive -Wno-write-strings "$@"\n' > "$HOME/permissive-bin/g++"
+          printf '#!/bin/sh\nexec /usr/bin/gcc -fpermissive -Wno-implicit-function-declaration "$@"\n' > "$HOME/permissive-bin/gcc"
+          chmod +x "$HOME/permissive-bin/g++" "$HOME/permissive-bin/gcc"
           cd gnupoc-package/tools
-          # upstream layout: install_eka2_tools builds the native EKA2 tool set into the given dir
           T="$(ls | grep -E '^install_eka2' | head -1)"
-          test -n "$T" || { echo "::error::no install_eka2* script in gnupoc-package/tools (see listing above)"; exit 1; }
-          bash "./$T" "$HOME/symbian/tools"
+          test -n "$T" || { echo "::error::no install_eka2* script in gnupoc-package/tools"; ls; exit 1; }
+          PATH="$HOME/permissive-bin:$PATH" bash "./$T" "$HOME/symbian/tools"
           echo "::endgroup::"
           cd "$HOME"
 
@@ -314,7 +335,6 @@ jobs:
           if [ -n "$SDK_URL" ]; then
             curl -fL --retry 3 -o "$HOME/symbian/dl/sdk.zip" "$SDK_URL"
           else
-            # default: Symbian^3 SDK v1.0 from the community Symbian Archive (MEGA); needs megatools
             sudo apt-get install -y --no-install-recommends megatools
             megadl --path "$HOME/symbian/dl/sdk.zip" "$SDK_MEGA_URL" \
               || { echo "::error::MEGA download failed (quota/link dead). Set repo variable SYMBIAN_SDK_URL to a direct zip URL."; exit 1; }
@@ -328,12 +348,11 @@ jobs:
           bash gnupoc-package/sdks/install_wrapper "$HOME/gnupoc" || true
           echo "::endgroup::"
 
-      - name: Save toolchain cache
+      - name: Save tools and SDK cache
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/gcc-builds
             ~/symbian
             ~/gnupoc
             ~/gnupoc-package
