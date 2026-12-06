@@ -2567,6 +2567,10 @@ jobs:
         run: |
           set -eo pipefail
           source "$HOME/symbian-env.sh"
+          # Symbian's Perl build tools predate Perl 5.22: defined(%hash)/defined(@array) is a fatal error now
+          find "$EPOCROOT/epoc32/tools" -type f \( -name '*.pm' -o -name '*.pl' \) -print0 \
+            | xargs -0 sed -i -E 's/defined[[:space:]]*\([[:space:]]*([%@][A-Za-z_][A-Za-z0-9_:]*)[[:space:]]*\)/(\1 ? 1 : 0)/g'
+          grep -rnE 'defined[[:space:]]*\(?[[:space:]]*[%@]' "$EPOCROOT/epoc32/tools" --include='*.pm' --include='*.pl' | head -20 || true
           cd symbian/app/group
           bldmake bldfiles
           abld build -keepgoing gcce urel 2>&1 | tee "$GITHUB_WORKSPACE/abld.log"
