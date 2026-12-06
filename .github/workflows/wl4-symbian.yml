@@ -371,7 +371,6 @@ jobs:
           test -n "$I" || { echo "::error::no suitable install_gnupoc_* script; set SYMBIAN_SDK_INSTALLER"; exit 1; }
           echo "using installer: $I"
           ( cd gnupoc-package/sdks && echo "--- head of $I:" && sed -n '1,40p' "$I" && bash "./$I" "$HOME/symbian/dl/sdk.zip" "$HOME/symbian/sdk" )
-          bash gnupoc-package/sdks/install_wrapper "$HOME/gnupoc" || true
           rm -f "$HOME/symbian/dl/sdk.zip"   # keep the 800 MB archive out of the cache
           echo "::endgroup::"
 
@@ -385,11 +384,18 @@ jobs:
             ~/gnupoc-package
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+      - name: Install gnupoc wrappers
+        run: |
+          set -e
+          cd "$HOME/gnupoc-package/sdks"
+          bash ./install_wrapper "$HOME/gnupoc"
+          ls "$HOME/gnupoc"
+
       - name: Write Symbian environment
         run: |
           set -e
           CC="$(find "$HOME/gcc-builds" -type f -name arm-none-symbianelf-gcc | head -1)"
-          SDKDIR="$(dirname "$(dirname "$(find "$HOME/symbian/sdk" -maxdepth 4 -type d -name epoc32 | head -1)")")"
+          SDKDIR="$(dirname "$(find "$HOME/symbian/sdk" -maxdepth 4 -type d -name epoc32 | head -1)")"
           test -d "$SDKDIR/epoc32" || { echo "::error::epoc32 not found under ~/symbian/sdk"; exit 1; }
           {
             echo "export EPOCROOT=\"$SDKDIR/\""
